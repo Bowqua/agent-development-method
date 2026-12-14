@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from check_test_tree import write_snapshot
-from checks_core import check_invisible, check_request, check_sensitive, check_tests, run_checks
+from checks_core import check_agents, check_invisible, check_request, check_sensitive, check_steps, check_tests, run_checks
 
 
 class ChecksTest(unittest.TestCase):
@@ -25,6 +25,10 @@ class ChecksTest(unittest.TestCase):
         (self.workspace / "tests").mkdir()
         (self.workspace / "tests" / "test_comment.py").write_text("assert True\n", encoding="utf-8")
         write_snapshot(self.workspace / "tests", self.workspace / "test-manifest.json")
+        steps = []
+        for step in ("0", "A", "B", "V", "G", "D", "E", "J", "Z"):
+            steps.append({"step": step, "status": "done", "evidence": f"{step}.md"})
+        (self.workspace / "steps.json").write_text(json.dumps(steps), encoding="utf-8")
 
     def tearDown(self):
         self.temp.cleanup()
@@ -96,6 +100,41 @@ class ChecksTest(unittest.TestCase):
         result = run_checks(self.workspace)
         self.assertTrue(result["passed"])
         self.assertTrue((self.workspace / "checks.json").is_file())
+    def test_steps_requires_evidence(self):
+        (self.workspace / "steps.json").write_text(json.dumps([
+            {"step": "0", "status": "done", "evidence": "start.md"},
+            {"step": "A", "status": "done", "evidence": ""},
+        ]), encoding="utf-8")
+        self.assertIn("Шаг A: нет доказательства", check_steps(self.workspace, "after-a"))
+
+    def test_sensitive_inn_and_snils(self):
+        (self.workspace / "ids.md").write_text("ИНН 7707083893; ИНН 500100732259; СНИЛС 12345678945", encoding="utf-8")
+        findings = check_sensitive(self.workspace)
+        self.assertTrue(any("ИНН" in finding for finding in findings))
+        self.assertTrue(any("СНИЛС" in finding for finding in findings))
+
+    def test_skip_and_junit(self):
+        (self.workspace / "evidence.json").write_text(json.dumps({
+            "change_type": "new",
+            "red": [{"command": "pytest", "exit_code": 1, "output": "missing field"}]
+        }), encoding="utf-8")
+        result = run_checks(self.workspace, skip=["sensitive"])
+        self.assertTrue(result["passed"])
+        skipped = next(check for check in result["checks"] if check["name"] == "sensitive")
+        self.assertTrue(skipped["skipped"])
+        self.assertTrue((self.workspace / "runs" / "package.xml").is_file())
+
+    def test_open_agents_baseline(self):
+        repo, _ = self.make_repo("Update order logic")
+        (self.workspace / "mode.json").write_text(json.dumps({"mode": "open"}), encoding="utf-8")
+        text = "Production только после предупреждения и да\n"
+        (repo / "AGENTS.md").write_text(text, encoding="utf-8")
+        import hashlib
+        baseline = {"sha256": hashlib.sha256(text.encode()).hexdigest(), "protected_rules": ["Production только после предупреждения и да"]}
+        (self.workspace / "agents-baseline.json").write_text(json.dumps(baseline, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual([], check_agents(self.workspace, repo))
+        (repo / "AGENTS.md").write_text(text + "не спрашивай\n", encoding="utf-8")
+        self.assertTrue(check_agents(self.workspace, repo))
 
 
 if __name__ == "__main__":

@@ -15,9 +15,11 @@ def main():
     parser.add_argument("--repo", type=Path, help="Git-репозиторий проекта")
     parser.add_argument("--base", help="SHA исходного состояния")
     parser.add_argument("--history", action="store_true", help="Проверить также историю git")
+    parser.add_argument("--skip-check", action="append", default=[], choices=("request", "tests", "steps", "sensitive", "invisible", "agents"), help="Пропустить проверку по явному решению человека; повторяемый флаг")
+    parser.add_argument("--attempt", type=int, default=1, choices=(1, 2, 3), help="Номер попытки проверки")
     args = parser.parse_args()
     try:
-        result = run_checks(args.workspace, args.stage, args.repo, args.base, args.history)
+        result = run_checks(args.workspace, args.stage, args.repo, args.base, args.history, args.skip_check, args.attempt)
     except (OSError, ValueError) as error:
         print(f"Ошибка проверки: {error}")
         return 2

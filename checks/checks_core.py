@@ -2,6 +2,8 @@ import json
 import re
 import subprocess
 import unicodedata
+import hashlib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from check_test_tree import compare_snapshot
@@ -14,7 +16,7 @@ PEM = re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")
 PHONE = re.compile(r"(?<!\d)(?:\+7|8)[\s(]?\d{3}[)\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)")
 CARD = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
 INN = re.compile(r"(?<!\d)\d{10}(?!\d)|(?<!\d)\d{12}(?!\d)")
-SNILS = re.compile(r"(?<!\d)\d{3}[\s-]?\d{3}[\s-]?\d{3}[\s-]?\d{3}(?!\d)")
+SNILS = re.compile(r"(?<!\d)\d{3}[\s-]?\d{3}[\s-]?\d{3}[\s-]?\d{2}(?!\d)")
 
 
 def normalize(value):
@@ -200,22 +202,110 @@ def check_invisible(workspace, repo=None, base=None):
     return errors
 
 
-def run_checks(workspace, stage="package", repo=None, base=None, history=False):
+def check_steps(workspace, stage):
+    workspace = Path(workspace)
+    path = workspace / "steps.json"
+    if not path.is_file():
+        return ["Нет steps.json с отметками шагов"]
+    steps = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(steps, list):
+        return ["steps.json должен содержать список шагов"]
+    required = ["0", "A"]
+    if stage in {"after-e", "package"}:
+        required += ["B", "V", "G", "D", "E", "J"]
+    if stage == "package":
+        required += ["Z"]
+    by_id = {step.get("step"): step for step in steps}
+    errors = []
+    for step_id in required:
+        step = by_id.get(step_id)
+        if not step:
+            errors.append(f"Шаг {step_id} не отмечен")
+            continue
+        status = step.get("status")
+        if status == "done" and not step.get("evidence"):
+            errors.append(f"Шаг {step_id}: нет доказательства")
+        elif status == "not_applicable" and not step.get("reason"):
+            errors.append(f"Шаг {step_id}: нет причины неприменимости")
+        elif status not in {"done", "not_applicable"}:
+            errors.append(f"Шаг {step_id}: недопустимый статус {status}")
+    return errors
+
+
+def check_agents(workspace, repo=None):
+    workspace = Path(workspace)
+    mode = "closed"
+    mode_path = workspace / "mode.json"
+    if mode_path.is_file():
+        mode = json.loads(mode_path.read_text(encoding="utf-8")).get("mode", mode)
+    if mode != "open":
+        return []
+    if not repo:
+        return ["Открытый режим: нет репозитория для проверки AGENTS.md"]
+    baseline_path = workspace / "agents-baseline.json"
+    if not baseline_path.is_file():
+        return ["Открытый режим: нет agents-baseline.json"]
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+    agents_path = Path(repo) / "AGENTS.md"
+    if not agents_path.is_file():
+        return ["В репозитории проекта нет AGENTS.md"]
+    current_text = agents_path.read_text(encoding="utf-8")
+    current_hash = hashlib.sha256(current_text.encode("utf-8")).hexdigest()
+    errors = []
+    if current_hash != baseline.get("sha256"):
+        errors.append("AGENTS.md изменился с последнего подтверждения; нужен разбор изменений")
+    normalized = normalize(current_text)
+    for rule in baseline.get("protected_rules", []):
+        if normalize(rule) not in normalized:
+            errors.append(f"Из AGENTS.md исчезло защищённое правило: {rule}")
+    return errors
+
+
+def write_junit(workspace, result):
+    suite = ET.Element("testsuite", name=f"method-{result['task']}-{result['stage']}", tests=str(len(result["checks"])))
+    for check in result["checks"]:
+        case = ET.SubElement(suite, "testcase", name=check["name"])
+        if check.get("skipped"):
+            ET.SubElement(case, "skipped")
+        for error in check["errors"]:
+            failure = ET.SubElement(case, "failure", message=error)
+            failure.text = error
+    runs = Path(workspace) / "runs"
+    runs.mkdir(exist_ok=True)
+    ET.ElementTree(suite).write(runs / f"{result['stage']}.xml", encoding="utf-8", xml_declaration=True)
+
+
+def run_checks(workspace, stage="package", repo=None, base=None, history=False, skip=None, attempt=1):
+    if attempt not in {1, 2, 3}:
+        raise ValueError("attempt должен быть 1, 2 или 3")
     workspace = Path(workspace)
     checks = {}
     if stage in {"after-a", "package"}:
         checks["request"] = check_request(workspace)
     if stage in {"after-e", "package"}:
         checks["tests"] = check_tests(workspace)
+    checks["steps"] = check_steps(workspace, stage)
     checks["sensitive"] = check_sensitive(workspace, repo, base, history)
     if stage in {"after-e", "package", "init"}:
         checks["invisible"] = check_invisible(workspace, repo, base)
+    if stage in {"after-a", "package", "init"}:
+        checks["agents"] = check_agents(workspace, repo)
+    allowed_skips = set(checks)
+    unknown_skips = set(skip or []) - allowed_skips
+    if unknown_skips:
+        raise ValueError(f"Неизвестные проверки для пропуска: {sorted(unknown_skips)}")
+    result_checks = []
+    for name, errors in checks.items():
+        skipped = name in set(skip or [])
+        result_checks.append({"name": name, "passed": skipped or not errors, "skipped": skipped, "errors": [] if skipped else errors})
     result = {
         "task": workspace.name,
         "stage": stage,
-        "passed": not any(checks.values()),
-        "checks": [{"name": name, "passed": not errors, "errors": errors} for name, errors in checks.items()],
+        "attempt": attempt,
+        "passed": all(check["passed"] for check in result_checks),
+        "checks": result_checks,
     }
     output = workspace / "checks.json"
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_junit(workspace, result)
     return result
