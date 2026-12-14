@@ -16,7 +16,9 @@ jobs:
         run: python3 -m unittest discover -s skills/business-analysis/scripts -p 'test_*.py' -v
       - name: Проверить утечки эталонов в скиллы
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v && python3 scripts/check_eval_leakage.py
+      - name: Проверить машинные проверки задач
+        run: python3 -m unittest discover -s checks -p 'test_*.py' -v
       - name: Скомпилировать Python
-        run: python3 -m py_compile skills/business-analysis/scripts/check_ids.py skills/business-analysis/scripts/test_check_ids.py scripts/check_links.py scripts/check_eval_leakage.py scripts/test_check_eval_leakage.py scripts/check_test_tree.py scripts/test_check_test_tree.py
+        run: python3 -m py_compile skills/business-analysis/scripts/check_ids.py skills/business-analysis/scripts/test_check_ids.py scripts/check_links.py scripts/check_eval_leakage.py scripts/test_check_eval_leakage.py scripts/check_test_tree.py scripts/test_check_test_tree.py checks/run.py checks/checks_core.py checks/test_checks_core.py
       - name: Проверить Markdown-ссылки
         run: python3 scripts/check_links.py
