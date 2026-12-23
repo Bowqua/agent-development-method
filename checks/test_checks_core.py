@@ -76,6 +76,7 @@ class ChecksTest(unittest.TestCase):
     @patch("checks_core.shutil.which", return_value=None)
     @patch("checks_core.subprocess.run")
     def test_history_uses_workspace_without_repo_or_base(self, run, which):
+        run.return_value.returncode = 0
         run.return_value.stdout = "removed" + "@example.test"
         findings = check_sensitive(self.workspace, history=True)
         self.assertEqual(findings, ["history:1:email"])
@@ -92,6 +93,29 @@ class ChecksTest(unittest.TestCase):
         self.assertIn("--no-git", run.call_args_list[0].args[0])
         self.assertNotIn("--no-git", run.call_args_list[1].args[0])
         self.assertIn(str(repo), run.call_args_list[1].args[0])
+
+    @patch("checks_core.shutil.which", return_value=None)
+    def test_history_ignores_git_headers_but_reads_removed_content(self, which):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.test",
+                            *args], cwd=self.workspace, capture_output=True, check=True)
+
+        git("init")
+        note = self.workspace / "note.md"
+        note.write_text("clean", encoding="utf-8")
+        git("add", "note.md")
+        git("commit", "-m", "initial")
+        self.assertEqual(check_sensitive(self.workspace, history=True), [])
+        note.write_text("removed@example.test", encoding="utf-8")
+        git("commit", "-am", "add")
+        git("rm", "note.md")
+        git("commit", "-m", "remove")
+        self.assertTrue(any(item.endswith(":email") for item in check_sensitive(self.workspace, history=True)))
+
+    @patch("checks_core.shutil.which", return_value=None)
+    def test_history_needs_git(self, which):
+        with self.assertRaises(ValueError):
+            check_sensitive(self.workspace, history=True)
 
     def test_sensitive_does_not_print_values(self):
         secret = "private@example.com"

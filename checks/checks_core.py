@@ -253,10 +253,12 @@ def check_sensitive(workspace, repo=None, base=None, history=False):
         findings.extend(sensitive_matches(added, "diff"))
     if history:
         log = subprocess.run(
-            ["git", "-C", str(history_repo), "log", "-p", "--all"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
-        ).stdout
-        findings.extend(sensitive_matches(log, "history"))
+            ["git", "-C", str(history_repo), "log", "--format=%B", "-p", "--all"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if log.returncode:
+            raise ValueError("Не удалось прочитать историю Git. Проверьте путь к репозиторию.")
+        findings.extend(sensitive_matches(log.stdout, "history"))
     return findings
 
 
