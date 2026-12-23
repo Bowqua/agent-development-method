@@ -230,9 +230,18 @@ def sensitive_matches(text, path="<text>"):
 
 
 def check_sensitive(workspace, repo=None, base=None, history=False):
+    history_repo = repo or workspace
     if shutil.which("gitleaks"):
         result = subprocess.run(["gitleaks", "detect", "--no-git", "-s", str(workspace)], capture_output=True, text=True)
-        return [] if result.returncode == 0 else ["gitleaks: обнаружены потенциальные секреты"]
+        findings = [] if result.returncode == 0 else ["gitleaks: обнаружены потенциальные секреты"]
+        if history:
+            result = subprocess.run(
+                ["gitleaks", "detect", "-s", str(history_repo), "--log-opts=--all"],
+                capture_output=True, text=True,
+            )
+            if result.returncode:
+                findings.append("gitleaks: история Git не прошла проверку")
+        return findings
     findings = []
     workspace = Path(workspace)
     for path in sorted(workspace.rglob("*")):
@@ -242,9 +251,12 @@ def check_sensitive(workspace, repo=None, base=None, history=False):
         diff = subprocess.run(["git", "-C", str(repo), "diff", "--unified=0", f"{base}...HEAD"], capture_output=True, text=True, check=True).stdout
         added = "\n".join(line[1:] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++"))
         findings.extend(sensitive_matches(added, "diff"))
-        if history:
-            log = subprocess.run(["git", "-C", str(repo), "log", "-p", "--all"], capture_output=True, text=True, check=True).stdout
-            findings.extend(sensitive_matches(log, "history"))
+    if history:
+        log = subprocess.run(
+            ["git", "-C", str(history_repo), "log", "-p", "--all"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+        ).stdout
+        findings.extend(sensitive_matches(log, "history"))
     return findings
 
 

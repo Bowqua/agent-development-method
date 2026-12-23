@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -71,6 +72,26 @@ class ChecksTest(unittest.TestCase):
         }), encoding="utf-8")
         (self.workspace / "tests" / "test_comment.py").write_text("assert False\n", encoding="utf-8")
         self.assertTrue(any("Дерево тестов изменилось" in error for error in check_tests(self.workspace)))
+
+    @patch("checks_core.shutil.which", return_value=None)
+    @patch("checks_core.subprocess.run")
+    def test_history_uses_workspace_without_repo_or_base(self, run, which):
+        run.return_value.stdout = "removed" + "@example.test"
+        findings = check_sensitive(self.workspace, history=True)
+        self.assertEqual(findings, ["history:1:email"])
+        self.assertIn("log", run.call_args.args[0])
+        self.assertIn(str(self.workspace), run.call_args.args[0])
+
+    @patch("checks_core.shutil.which", return_value="gitleaks")
+    @patch("checks_core.subprocess.run")
+    def test_history_with_gitleaks_also_scans_explicit_repo(self, run, which):
+        run.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)]
+        repo = self.workspace.parent
+        findings = check_sensitive(self.workspace, repo=repo, history=True)
+        self.assertTrue(findings)
+        self.assertIn("--no-git", run.call_args_list[0].args[0])
+        self.assertNotIn("--no-git", run.call_args_list[1].args[0])
+        self.assertIn(str(repo), run.call_args_list[1].args[0])
 
     def test_sensitive_does_not_print_values(self):
         secret = "private@example.com"
